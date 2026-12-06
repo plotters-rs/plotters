@@ -138,11 +138,14 @@ impl FontData for FontDataInternal {
                 x_shift += font.kern(font.glyph_id(pc), font.glyph_id(c));
             }
             prev = Some(c);
-            let glyph = font.scaled_glyph(c);
+            let mut glyph = font.scaled_glyph(c);
+            // Place the glyph at the pen position, so that `px_bounds` includes its
+            // left side bearing (and any sub-pixel offset), and draw it there.
+            glyph.position = ab_glyph::point(x_shift, 0.0);
             if let Some(q) = font.outline_glyph(glyph) {
                 let rect = q.px_bounds();
                 let y_shift = ((size as f32) / 2.0 + rect.min.y) as i32;
-                let x_shift = x_shift as i32;
+                let x_shift = rect.min.x as i32;
                 let mut buf = vec![];
                 q.draw(|x, y, c| buf.push((x, y, c)));
                 for (x, y, c) in buf {
