@@ -62,6 +62,9 @@ impl SVGTag {
     }
 }
 
+/// What `present` appends to close the document opened by `init_svg_file`
+const SVG_CLOSING_TAG: &str = "</svg>\n";
+
 /// The SVG image drawing backend
 pub struct SVGBackend<'a> {
     target: Target<'a>,
@@ -286,6 +289,14 @@ impl<'a> DrawingBackend for SVGBackend<'a> {
     }
 
     fn ensure_prepared(&mut self) -> Result<(), DrawingErrorKind<Error>> {
+        // `present` closes the document. Reopen it so that elements drawn afterwards end up
+        // inside the `<svg>` element and the next `present` writes them out.
+        if self.tag_stack.is_empty() {
+            let buf = self.target.get_mut();
+            buf.truncate(buf.len() - SVG_CLOSING_TAG.len());
+            self.tag_stack.push(SVGTag::Svg);
+            self.saved = false;
+        }
         Ok(())
     }
 
@@ -697,6 +708,48 @@ mod test {
         let file_path = Path::new(DST_DIR).join(file_name);
         println!("{:?} created", file_path);
         fs::write(file_path, &content).unwrap();
+    }
+
+    #[test]
+    fn test_draw_after_present_in_string() {
+        let mut content = String::new();
+        {
+            let root = SVGBackend::with_string(&mut content, (100, 100)).into_drawing_area();
+            root.draw(&Circle::new((20, 20), 5, RED.filled())).unwrap();
+            root.present().unwrap();
+            root.draw(&Circle::new((60, 60), 5, BLUE.filled())).unwrap();
+            root.present().unwrap();
+        }
+        assert_eq!(content.matches("<circle").count(), 2);
+        assert_eq!(content.matches("</svg>").count(), 1);
+        assert!(content.ends_with("</svg>\n"));
+    }
+
+    #[test]
+    fn test_draw_after_present_in_file() {
+        fs::create_dir_all(DST_DIR).unwrap();
+        let path = Path::new(DST_DIR).join("draw_after_present.svg");
+        {
+            let root = SVGBackend::new(&path, (100, 100)).into_drawing_area();
+            root.draw(&Circle::new((20, 20), 5, RED.filled())).unwrap();
+            root.present().unwrap();
+            root.draw(&Circle::new((60, 60), 5, BLUE.filled())).unwrap();
+            root.present().unwrap();
+        }
+        let content = fs::read_to_string(&path).unwrap();
+        assert_eq!(content.matches("<circle").count(), 2);
+        assert!(content.ends_with("</svg>\n"));
+    }
+
+    #[test]
+    fn test_drop_after_present_keeps_document() {
+        let mut content = String::new();
+        {
+            let root = SVGBackend::with_string(&mut content, (100, 100)).into_drawing_area();
+            root.draw(&Circle::new((20, 20), 5, RED.filled())).unwrap();
+            root.present().unwrap();
+        }
+        assert_eq!(content.matches("</svg>").count(), 1);
     }
 
     fn draw_mesh_with_custom_ticks(tick_size: i32, test_name: &str) {
