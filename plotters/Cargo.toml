@@ -90,7 +90,7 @@ svg_backend = ["plotters-svg"]
 
 # Colors
 full_palette = []
-colormaps = []
+colormaps = ["full_palette"]
 
 # Elements
 errorbar = []
