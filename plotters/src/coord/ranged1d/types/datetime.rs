@@ -1,5 +1,6 @@
 /// The datetime coordinates
 use chrono::{Date, DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Timelike};
+use std::convert::TryFrom;
 use std::ops::{Add, Range, Sub};
 
 use crate::coord::ranged1d::{
@@ -52,25 +53,20 @@ pub trait TimeValue: Eq + Sized {
     /// Map pixel to coord spec
     fn unmap_coord(point: i32, begin: &Self, end: &Self, limit: (i32, i32)) -> Self {
         let total_span = end.subtract(begin);
-        let offset = (point - limit.0) as i64;
+        let offset = i128::from(point) - i128::from(limit.0);
+        let pixel_span = i128::from(limit.1) - i128::from(limit.0);
 
-        // Check if nanoseconds fit in i64
+        // The product of an i64 span and a pixel difference fits in i128 in either direction.
         if let Some(total_ns) = total_span.num_nanoseconds() {
-            let pixel_span = (limit.1 - limit.0) as i64;
-            let factor = total_ns / pixel_span;
-            let remainder = total_ns % pixel_span;
-            if factor == 0
-                || i64::MAX / factor > offset.abs()
-                || (remainder == 0 && i64::MAX / factor >= offset.abs())
-            {
-                let nano_seconds = offset * factor + (remainder * offset) / pixel_span;
-                return begin.add(&Duration::nanoseconds(nano_seconds));
+            let nanos = i128::from(total_ns) * offset / pixel_span;
+            if let Ok(nanos) = i64::try_from(nanos) {
+                return begin.add(&Duration::nanoseconds(nanos));
             }
         }
 
         // Otherwise, use days
         let total_days = total_span.num_days() as f64;
-        let days = (((offset as f64) * total_days) / ((limit.1 - limit.0) as f64)) as i64;
+        let days = (offset as f64 * total_days / pixel_span as f64) as i64;
         begin.add(&Duration::days(days))
     }
 }
@@ -223,20 +219,27 @@ where
 
     fn key_points<HintType: KeyPointHint>(&self, hint: HintType) -> Vec<Self::ValueType> {
         let max_points = hint.max_num_points();
+        if max_points == 0 {
+            return vec![];
+        }
         let mut ret = vec![];
 
-        let total_days = (self.1.clone() - self.0.clone()).num_days();
-        let total_weeks = (self.1.clone() - self.0.clone()).num_weeks();
+        let span = self.1.clone() - self.0.clone();
+        if span < Duration::zero() {
+            return Self(self.1.clone(), self.0.clone()).key_points(hint);
+        }
+        let total_days = span.num_days();
+        let total_weeks = span.num_weeks();
 
         if total_days > 0 && total_days as usize <= max_points {
-            for day_idx in 0..=total_days {
+            for day_idx in (0..=total_days).take(max_points) {
                 ret.push(self.0.clone() + Duration::days(day_idx));
             }
             return ret;
         }
 
         if total_weeks > 0 && total_weeks as usize <= max_points {
-            for day_idx in 0..=total_weeks {
+            for day_idx in (0..=total_weeks).take(max_points) {
                 ret.push(self.0.clone() + Duration::weeks(day_idx));
             }
             return ret;
@@ -250,7 +253,7 @@ where
 
         let week_per_point = ((total_weeks as f64) / (max_points as f64)).ceil() as usize;
 
-        for idx in 0..=(total_weeks as usize / week_per_point) {
+        for idx in (0..=(total_weeks as usize / week_per_point)).take(max_points) {
             ret.push(self.0.clone() + Duration::weeks((idx * week_per_point) as i64));
         }
 
@@ -635,6 +638,11 @@ impl<Z: TimeZone> AsRangedCoord for Range<DateTime<Z>> {
     type Value = DateTime<Z>;
 }
 
+impl AsRangedCoord for Range<NaiveDateTime> {
+    type CoordDescType = RangedDateTime<NaiveDateTime>;
+    type Value = NaiveDateTime;
+}
+
 impl<Z: TimeZone> From<Range<DateTime<Z>>> for RangedDateTime<DateTime<Z>> {
     fn from(range: Range<DateTime<Z>>) -> Self {
         Self(range.start, range.end)
@@ -667,6 +675,13 @@ where
 
     fn key_points<HintType: KeyPointHint>(&self, hint: HintType) -> Vec<Self::ValueType> {
         let max_points = hint.max_num_points();
+        // Generate ticks in chronological order without changing the axis direction.
+        if self.0 > self.1 {
+            return Self(self.1.clone(), self.0.clone()).key_points(hint);
+        }
+        if max_points == 0 {
+            return vec![];
+        }
         let total_span = self.1.clone() - self.0.clone();
 
         if let Some(total_ns) = total_span.num_nanoseconds() {
@@ -685,7 +700,7 @@ where
 
                 let mut ret = vec![];
 
-                while start_time < self.1 {
+                while start_time < self.1 && ret.len() < max_points {
                     ret.push(start_time.clone());
                     start_time = start_time + Duration::nanoseconds(actual_ns_per_point as i64);
                 }
@@ -714,6 +729,9 @@ where
 {
     /// Perform the reverse mapping
     fn unmap(&self, input: i32, limit: (i32, i32)) -> Option<Self::ValueType> {
+        if limit.0 == limit.1 {
+            return None;
+        }
         Some(TimeValue::unmap_coord(input, &self.0, &self.1, limit))
     }
 }
@@ -763,26 +781,23 @@ impl Ranged for RangedDuration {
 
     fn key_points<HintType: KeyPointHint>(&self, hint: HintType) -> Vec<Self::ValueType> {
         let max_points = hint.max_num_points();
+        if max_points == 0 || self.0 >= self.1 {
+            return vec![];
+        }
         let total_span = self.1 - self.0;
 
         if let Some(total_ns) = total_span.num_nanoseconds() {
             if let Some(period) = compute_period_per_point(total_ns as u64, max_points, false) {
-                let mut start_ns = self.0.num_nanoseconds().unwrap();
-
-                if !(start_ns as u64).is_multiple_of(period) {
-                    if start_ns > 0 {
-                        start_ns += period as i64 - (start_ns % period as i64);
-                    } else {
-                        start_ns -= start_ns % period as i64;
-                    }
-                }
-
-                let mut current = Duration::nanoseconds(start_ns);
+                // A short interval can start outside the i64 nanosecond range.
+                let start_ns = i128::from(self.0.num_seconds()) * 1_000_000_000
+                    + i128::from(self.0.subsec_nanos());
+                let period = i128::from(period);
+                let mut offset = (-start_ns).rem_euclid(period);
                 let mut ret = vec![];
 
-                while current < self.1 {
-                    ret.push(current);
-                    current += Duration::nanoseconds(period as i64);
+                while offset < i128::from(total_ns) {
+                    ret.push(self.0 + Duration::nanoseconds(offset as i64));
+                    offset += period;
                 }
 
                 return ret;
@@ -929,6 +944,38 @@ mod test {
             .unwrap();
         assert_eq!(max, min);
         assert_eq!(max % 7, 0);
+    }
+
+    #[test]
+    fn test_date_tick_budget() {
+        let start = NaiveDate::from_ymd_opt(2023, 1, 1).unwrap();
+        for span in [Duration::days(12), Duration::weeks(12), Duration::weeks(24)] {
+            let end = start + span;
+            let coord = RangedDate::from(start..end);
+            let ticks = coord.key_points(12);
+            assert_eq!(ticks.len(), 12);
+            assert_eq!(ticks[0], start);
+            assert!(ticks.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(ticks[11] <= end);
+            assert_eq!(coord.key_points(1), vec![start]);
+            assert!(coord.key_points(0).is_empty());
+        }
+        assert!(RangedDate::from(start..start).key_points(0).is_empty());
+    }
+
+    #[test]
+    fn test_datetime_tick_budget() {
+        let start = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let end = start + Duration::hours(12) + Duration::minutes(1);
+        let coord = RangedDateTime::from(start..end);
+        assert_eq!(coord.key_points(12).len(), 12);
+    }
+
+    #[test]
+    fn test_empty_datetime_tick_budget() {
+        let start = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let coord = RangedDateTime::from(start..start + Duration::hours(1));
+        assert!(coord.key_points(0).is_empty());
     }
 
     #[test]
@@ -1092,6 +1139,28 @@ mod test {
     }
 
     #[test]
+    fn test_reversed_datetime_ticks() {
+        let start = Utc.with_ymd_and_hms(2025, 12, 29, 0, 0, 0).unwrap();
+        let end = Utc.with_ymd_and_hms(2026, 1, 4, 23, 0, 0).unwrap();
+        let forward = RangedDateTime::from(start..end);
+        let reversed = RangedDateTime::from(end..start);
+        let ticks = reversed.key_points(110);
+        assert!(!ticks.is_empty());
+        assert_eq!(ticks, forward.key_points(110));
+        assert_eq!(reversed.map(&end, (0, 100)), 0);
+        assert_eq!(reversed.map(&start, (0, 100)), 100);
+    }
+
+    #[test]
+    fn test_reversed_date_ticks() {
+        let start = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let end = start + Duration::weeks(8);
+        let forward = RangedDate::from(start..end);
+        let reversed = RangedDate::from(end..start);
+        assert_eq!(reversed.key_points(5), forward.key_points(5));
+    }
+
+    #[test]
     fn test_datetime_short_range() {
         let coord: RangedDateTime<_> =
             (Utc.ymd(2019, 1, 1).and_hms(0, 0, 0)..Utc.ymd(2019, 1, 2).and_hms(0, 0, 0)).into();
@@ -1167,6 +1236,37 @@ mod test {
     }
 
     #[test]
+    fn test_duration_ticks_far_from_zero() {
+        for day in [-200_000, 200_000] {
+            let base = Duration::days(day);
+            let start = base + Duration::minutes(15);
+            let coord = RangedDuration::from(start..base + Duration::hours(4));
+            let expected: Vec<_> = (1..4).map(|h| base + Duration::hours(h)).collect();
+            assert_eq!(coord.key_points(4), expected);
+        }
+    }
+
+    #[test]
+    fn test_duration_ticks_negative_fraction() {
+        let start = Duration::nanoseconds(-11);
+        let coord = RangedDuration::from(start..Duration::nanoseconds(9));
+        let ticks: Vec<_> = [-10, -5, 0, 5]
+            .iter()
+            .map(|&n| Duration::nanoseconds(n))
+            .collect();
+        assert_eq!(coord.key_points(4), ticks);
+    }
+
+    #[test]
+    fn test_duration_ticks_empty() {
+        let start = Duration::hours(1);
+        let end = Duration::hours(2);
+        assert!(RangedDuration::from(start..end).key_points(0).is_empty());
+        assert!(RangedDuration::from(end..start).key_points(10).is_empty());
+        assert!(RangedDuration::from(start..start).key_points(10).is_empty());
+    }
+
+    #[test]
     fn test_duration_daily_range() {
         let coord: RangedDuration = (Duration::days(0)..Duration::hours(25)).into();
 
@@ -1237,6 +1337,19 @@ mod test {
     }
 
     #[test]
+    fn test_naive_datetime_axis() {
+        let start = NaiveDate::from_ymd_opt(2025, 1, 1)
+            .unwrap()
+            .and_hms_opt(8, 0, 0)
+            .unwrap();
+        let end = start + Duration::seconds(64);
+        let coord = <Range<NaiveDateTime> as AsRangedCoord>::CoordDescType::from(start..end);
+        let mid = start + Duration::seconds(32);
+        assert_eq!(coord.map(&mid, (0, 100)), 50);
+        assert_eq!(coord.unmap(50, (0, 100)), Some(mid));
+    }
+
+    #[test]
     fn test_naivedatetime_with_unmap() {
         let start_time = NaiveDate::from_ymd(2021, 1, 1).and_hms_milli(8, 0, 0, 0);
         let end_time = NaiveDate::from_ymd(2023, 1, 1).and_hms_milli(8, 0, 0, 0);
@@ -1270,6 +1383,30 @@ mod test {
         assert_eq!(pos, 1500);
         let value = coord.unmap(pos, (1000, 2000));
         assert_eq!(value, Some(mid));
+    }
+
+    #[test]
+    fn test_datetime_unmap_descending_pixels() {
+        let start = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let end = start + Duration::nanoseconds(1901);
+        let coord = RangedDateTime::from(start..end);
+        let mid = start + Duration::nanoseconds(950);
+        assert_eq!(coord.unmap(1500, (2000, 1000)), Some(mid));
+        assert_eq!(coord.unmap(1000, (2000, 1000)), Some(end));
+        assert_eq!(coord.unmap(1000, (1000, 1000)), None);
+    }
+
+    #[test]
+    fn test_datetime_unmap_wide_pixels() {
+        let start = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let end = start + Duration::hours(1);
+        let coord = RangedDateTime::from(start..end);
+        assert_eq!(coord.unmap(i32::MAX, (i32::MIN, i32::MAX)), Some(end));
+        let reversed = RangedDateTime::from(end..start);
+        assert_eq!(
+            reversed.unmap(1, (0, 2)),
+            Some(start + Duration::minutes(30))
+        );
     }
 
     #[test]
