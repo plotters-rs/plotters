@@ -240,7 +240,8 @@ impl<V: LogScalable> Ranged for LogCoord<V> {
         }
 
         let mut ret = vec![];
-        let mut val = (base).powf((start.ln() / base_ln).ceil());
+        let mut exponent = (start.ln() / base_ln).ceil();
+        let mut val = base.powf(exponent);
 
         while val <= end {
             if !self.is_inf(val) {
@@ -257,7 +258,14 @@ impl<V: LogScalable> Ranged for LogCoord<V> {
                     ret.push(self.f64_to_value(v));
                 }
             }
-            val *= multiplier;
+            // Compute each power independently so rounding errors from earlier
+            // ticks do not accumulate in later tick values and labels.
+            let next_exponent = exponent + cnt as f64;
+            if next_exponent == exponent {
+                break;
+            }
+            exponent = next_exponent;
+            val = base.powf(exponent);
         }
 
         ret
@@ -290,6 +298,26 @@ impl<V: LogScalable> From<LogRange<V>> for LogCoord<V> {
 #[cfg(test)]
 mod test {
     use super::*;
+    #[test]
+    fn log_key_points_do_not_accumulate_rounding_error() {
+        let range: LogCoord<f64> = (1.1e-15..1.1e1).log_scale().into();
+        let points = range.key_points(10);
+        let expected: Vec<_> = (-14..=0)
+            .step_by(2)
+            .map(|exponent| 10f64.powf(exponent as f64))
+            .collect();
+        assert_eq!(points, expected);
+    }
+
+    #[test]
+    fn log_key_points_preserve_custom_base_and_reversed_range() {
+        let expected = vec![0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
+        let forward: LogCoord<f64> = (0.2..17.0).log_scale().base(2.0).into();
+        let reverse: LogCoord<f64> = (17.0..0.2).log_scale().base(2.0).into();
+        assert_eq!(forward.key_points(10), expected);
+        assert_eq!(reverse.key_points(10), expected);
+    }
+
     #[test]
     fn regression_test_issue_143() {
         let range: LogCoord<f64> = (1.0..5.0).log_scale().into();
