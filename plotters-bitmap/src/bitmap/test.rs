@@ -387,6 +387,89 @@ fn test_bitmap_blit() {
     }
 }
 
+/// Render a few shapes and return the resulting RGB buffer.
+///
+/// The `anti_aliasing` flag is forwarded to [`BitMapBackend::anti_aliasing`].
+#[cfg(test)]
+fn render_shapes_with_anti_aliasing(anti_aliasing: bool) -> Vec<u8> {
+    use plotters::prelude::*;
+
+    let (width, height) = (100u32, 100u32);
+    let mut buffer = vec![0; (width * height * 3) as usize];
+    {
+        let area = BitMapBackend::with_buffer(&mut buffer, (width, height))
+            .anti_aliasing(anti_aliasing)
+            .into_drawing_area();
+        area.fill(&WHITE).unwrap();
+        // A diagonal (non-axis-aligned) line: rasterized by rasterizer::draw_line
+        area.draw(&PathElement::new(vec![(5, 7), (95, 61)], RED.filled()))
+            .unwrap();
+        // A filled circle: rasterized by rasterizer::draw_circle
+        area.draw(&Circle::new((30, 70), 20, RED.filled())).unwrap();
+        // A filled, non-axis-aligned polygon: rasterized by rasterizer::fill_polygon
+        area.draw(&Polygon::new(
+            vec![(60, 20), (95, 45), (70, 95)],
+            RED.filled(),
+        ))
+        .unwrap();
+        area.present().unwrap();
+    }
+    buffer
+}
+
+/// Count the pixels which are neither the pure background (white) nor the pure
+/// foreground (red) color, i.e. the pixels produced by blending at the edges.
+#[cfg(test)]
+fn count_blended_pixels(buffer: &[u8]) -> usize {
+    buffer
+        .chunks_exact(3)
+        .filter(|px| !matches!(*px, [255, 255, 255] | [255, 0, 0]))
+        .count()
+}
+
+#[test]
+fn test_bitmap_backend_anti_aliasing_disabled() {
+    let buffer = render_shapes_with_anti_aliasing(false);
+    let blended = count_blended_pixels(&buffer);
+    assert_eq!(
+        blended, 0,
+        "with anti-aliasing disabled every pixel must be either pure white or pure red, \
+         but {} blended pixels were produced",
+        blended
+    );
+    // Make sure the shapes were actually drawn.
+    assert!(buffer.chunks_exact(3).any(|px| px == [255, 0, 0]));
+}
+
+#[test]
+fn test_bitmap_backend_anti_aliasing_enabled() {
+    // Anti-aliasing is on by default ...
+    let default_buffer = render_shapes_with_anti_aliasing(true);
+    let blended = count_blended_pixels(&default_buffer);
+    assert!(
+        blended > 0,
+        "with anti-aliasing enabled the shape edges must contain blended pixels"
+    );
+
+    // ... and the two settings must not produce the same image.
+    let aliased_buffer = render_shapes_with_anti_aliasing(false);
+    assert_ne!(default_buffer, aliased_buffer);
+}
+
+#[test]
+fn test_bitmap_backend_use_anti_aliasing_flag() {
+    use plotters::prelude::*;
+
+    let mut buffer = vec![0; 10 * 10 * 3];
+    assert!(BitMapBackend::with_buffer(&mut buffer, (10, 10)).use_anti_aliasing());
+    assert!(BitMapBackend::with_buffer(&mut buffer, (10, 10))
+        .anti_aliasing(true)
+        .use_anti_aliasing());
+    assert!(!BitMapBackend::with_buffer(&mut buffer, (10, 10))
+        .anti_aliasing(false)
+        .use_anti_aliasing());
+}
+
 #[cfg(all(not(target_arch = "wasm32"), feature = "image"))]
 #[cfg(test)]
 mod test {
