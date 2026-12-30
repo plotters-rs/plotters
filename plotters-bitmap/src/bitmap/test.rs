@@ -387,6 +387,98 @@ fn test_bitmap_blit() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn test_bitmap_blit_clipped_result() {
+    // 4x4 source, pixel (x, y) has R = 10 * y + x, G = 200, B = 0.
+    let sw = 4u32;
+    let sh = 4u32;
+    let mut src_bitmap = Vec::new();
+    for y in 0..sh {
+        for x in 0..sw {
+            src_bitmap.extend_from_slice(&[(10 * y + x) as u8, 200, 0]);
+        }
+    }
+
+    use plotters::prelude::*;
+
+    let check = |pos: (i32, i32)| {
+        let (dw, dh) = (10u32, 10u32);
+        let mut buffer = vec![0u8; (dw * dh * 3) as usize];
+        {
+            let mut back = BitMapBackend::with_buffer(&mut buffer, (dw, dh));
+            back.blit_bitmap(pos, (sw, sh), &src_bitmap[..]).unwrap();
+        }
+        for y in 0..dh as i32 {
+            for x in 0..dw as i32 {
+                let idx = ((y as u32 * dw + x as u32) * 3) as usize;
+                let sx = x - pos.0;
+                let sy = y - pos.1;
+                if sx >= 0 && sx < sw as i32 && sy >= 0 && sy < sh as i32 {
+                    assert_eq!(
+                        buffer[idx],
+                        (10 * sy + sx) as u8,
+                        "pixel ({}, {}) at offset {:?}",
+                        x,
+                        y,
+                        pos
+                    );
+                    assert_eq!(buffer[idx + 1], 200);
+                } else {
+                    assert_eq!(buffer[idx], 0, "pixel ({}, {}) at offset {:?}", x, y, pos);
+                    assert_eq!(buffer[idx + 1], 0);
+                }
+            }
+        }
+    };
+
+    // clipped at the bottom
+    check((4, 8));
+    // clipped at the right
+    check((8, 4));
+    // clipped at both bottom and right
+    check((8, 8));
+    // clipped at the top and left
+    check((-2, -2));
+    // clipped at the top and right
+    check((8, -2));
+    // clipped at the bottom and left
+    check((-2, 8));
+    // completely inside
+    check((2, 3));
+}
+
+#[cfg(test)]
+#[test]
+fn test_bitmap_blit_off_canvas_is_noop() {
+    let src_bitmap: Vec<u8> = (0..16 * 3).map(|i| (i % 251) as u8).collect();
+    let (dw, dh) = (20u32, 15u32);
+
+    use plotters::prelude::*;
+
+    for pos in [
+        (20, 2),
+        (25, 2),
+        (2, 15),
+        (2, 25),
+        (25, 25),
+        (-6, 2),
+        (2, -6),
+        (-6, -6),
+    ] {
+        let mut buffer = vec![0u8; (dw * dh * 3) as usize];
+        {
+            let mut back = BitMapBackend::with_buffer(&mut buffer, (dw, dh));
+            back.blit_bitmap(pos, (4, 4), &src_bitmap[..]).unwrap();
+        }
+        assert!(
+            buffer.iter().all(|x| *x == 0),
+            "off-canvas blit at {:?} drew pixels",
+            pos
+        );
+    }
+}
+
 #[cfg(all(not(target_arch = "wasm32"), feature = "image"))]
 #[cfg(test)]
 mod test {
