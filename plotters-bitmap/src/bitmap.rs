@@ -297,12 +297,17 @@ impl<'a, P: PixelFormat> DrawingBackend for BitMapBackend<'a, P> {
     ) -> Result<(), DrawingErrorKind<Self::ErrorType>> {
         let (dw, dh) = self.get_size();
 
-        let (x0, y0) = pos;
-        let (x1, y1) = (x0 + sw as i32, y0 + sh as i32);
+        let (src_x0, src_y0) = pos;
+        let (x1, y1) = (src_x0 + sw as i32, src_y0 + sh as i32);
 
-        let (x0, y0, x1, y1) = (x0.max(0), y0.max(0), x1.min(dw as i32), y1.min(dh as i32));
+        let (x0, y0, x1, y1) = (
+            src_x0.max(0),
+            src_y0.max(0),
+            x1.min(dw as i32),
+            y1.min(dh as i32),
+        );
 
-        if x0 == x1 || y0 == y1 {
+        if x0 >= x1 || y0 >= y1 {
             return Ok(());
         }
 
@@ -315,8 +320,10 @@ impl<'a, P: PixelFormat> DrawingBackend for BitMapBackend<'a, P> {
 
         let mut dst = &mut self.get_raw_pixel_buffer()[dst_start..];
 
-        let src_start =
-            Self::PIXEL_SIZE * ((sh as i32 + y0 - y1) * sw as i32 + (sw as i32 + x0 - x1)) as usize;
+        // The top-left corner of the visible part of the source image, in source pixels.
+        let src_x = (x0 - src_x0) as usize;
+        let src_y = (y0 - src_y0) as usize;
+        let src_start = Self::PIXEL_SIZE * (src_y * sw as usize + src_x);
         let mut src = &src[src_start..];
 
         if src_gap == 0 && dst_gap == 0 {
