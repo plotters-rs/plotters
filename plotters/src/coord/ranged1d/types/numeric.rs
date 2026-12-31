@@ -207,6 +207,10 @@ macro_rules! gen_key_points_comp {
     };
     (integer, $name:ident, $type:ty) => {
         fn $name(range: ($type, $type), max_points: usize) -> Vec<$type> {
+            if max_points == 0 {
+                return vec![];
+            }
+
             let mut scale: $type = 1;
             let range = (range.0.min(range.1), range.0.max(range.1));
             let range_size = range.1 as f64 - range.0 as f64;
@@ -392,6 +396,12 @@ mod test {
         assert!(kp.len() == 1);
 
         let kp = compute_f64_key_points((-1.2, 1.2), 0);
+        assert!(kp.is_empty());
+
+        let kp = compute_i32_key_points((-10, 10), 0);
+        assert!(kp.is_empty());
+
+        let kp = compute_u64_key_points((0, 10), 0);
         assert!(kp.is_empty());
     }
 
