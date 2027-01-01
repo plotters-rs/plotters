@@ -2,7 +2,7 @@ use std::marker::PhantomData;
 
 use crate::data::Quartiles;
 use crate::element::{Drawable, PointCollection};
-use crate::style::{Color, ShapeStyle, BLACK};
+use crate::style::{ShapeStyle, BLACK};
 use plotters_backend::{BackendCoord, DrawingBackend, DrawingErrorKind};
 
 /// The boxplot orientation trait
@@ -218,12 +218,7 @@ impl<K, DB: DrawingBackend, O: BoxplotOrient<K, f32>> Drawable<DB> for Boxplot<K
 
             // |---[   |  ]----|
             // _^^^_____________
-
-            backend.draw_line(
-                moved(points[0]),
-                moved(points[1]),
-                &self.style.color.to_backend_color(),
-            )?;
+            backend.draw_line(moved(points[0]), moved(points[1]), &self.style)?;
 
             // |---[   |  ]----|
             // ____^______^_____
@@ -260,15 +255,17 @@ mod test {
 
     #[test]
     fn test_draw_v() {
-        let root = MockedBackend::new(1024, 768).into_drawing_area();
+        let root = crate::create_mocked_drawing_area(1024, 768, |mock| {
+            mock.check_draw_line(|_, width, _, _| assert_eq!(width, 4));
+        });
         let chart = ChartBuilder::on(&root)
             .build_cartesian_2d(0..2, 0f32..100f32)
             .unwrap();
 
-        let values = Quartiles::new(&[6]);
+        let values = Quartiles::new(&[2, 4, 6, 8, 10]);
         assert!(chart
             .plotting_area()
-            .draw(&Boxplot::new_vertical(1, &values))
+            .draw(&Boxplot::new_vertical(1, &values).style(BLACK.stroke_width(4)))
             .is_ok());
     }
 
